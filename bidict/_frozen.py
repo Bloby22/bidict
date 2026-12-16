@@ -28,6 +28,7 @@ class frozenbidict(BidictBase[KT, VT]):
     """Immutable, hashable bidict type."""
 
     _hash: int
+    _internal_state_attrs = frozenset({'_hash'})  # see BidictBase._internal_state_attrs
 
     if t.TYPE_CHECKING:
 
