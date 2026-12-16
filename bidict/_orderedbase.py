@@ -199,6 +199,7 @@ class OrderedBidictBase(BidictBase[KT, VT]):
 
     _node_by_korv: bidict[t.Any, Node]
     _bykey: bool
+    _internal_state_attrs = frozenset({'_sntl', '_node_by_korv', '_bykey'})  # see BidictBase._internal_state_attrs
 
     def __init__(self, arg: MapOrItems[KT, VT] = (), /, **kw: VT) -> None:
         """Make a new ordered bidirectional mapping.
