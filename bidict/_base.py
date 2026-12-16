@@ -230,6 +230,12 @@ class BidictBase(BidirectionalMapping[KT, VT]):
     _invm_cls: t.ClassVar[type[MutableMapping[t.Any, t.Any]]] = dict  #: class of the backing inverse mapping
     _fwdm_has_dict_views: t.ClassVar[bool] = True  # see :meth:`_init_class`
     _eq_fastpath_safe: t.ClassVar[bool] = True  # see :meth:`_init_class`
+    # Instance attributes that encode the contained items, or cache something derived from them,
+    # rather than hold state a subclass added. Copying and pickling rebuild them from the items,
+    # so they are left out of the state carried over (see _extra_state()). A subclass that adds
+    # such attributes of its own, as OrderedBidictBase and frozenbidict do, names them in its own
+    # _internal_state_attrs; the ones named by every class in the MRO are all left out.
+    _internal_state_attrs: t.ClassVar[frozenset[str]] = frozenset({'_fwdm', '_invm', '_inv', '_invweak'})
 
     # When a bidict's `.inverse` property is accessed for the first time, the inverse instance is computed on demand
     # and stored for subsequent use. A reference back to itself is also stored on the inverse instance at the same time.
@@ -696,9 +702,62 @@ class BidictBase(BidirectionalMapping[KT, VT]):
                     fn(*args)
             raise
 
+    def _extra_state(self) -> t.Any:
+        """Return the state beyond the contained items, for copying and pickling.
+
+        This is the state :meth:`object.__getstate__` reports, minus the internal
+        attributes named by :attr:`_internal_state_attrs`, which are rebuilt from the
+        items instead. It is :data:`MISSING` when there is no such state, so that
+        copying and pickling a bidict that carries none is unchanged. A subclass that
+        defines its own ``__getstate__`` has its state carried over as-is, and one that
+        defines ``__setstate__`` is given the (possibly empty) state, as it would be
+        for any other object.
+        """
+        getstate = getattr(type(self), '__getstate__', None)
+        if getstate is not None and getstate is not getattr(object, '__getstate__', None):
+            return getstate(self)
+        state: t.Any = getstate(self) if getstate is not None else dict(vars(self))
+        if not state and getattr(type(self), '__setstate__', None) is None:
+            return MISSING
+        internal: set[str] = set().union(*(vars(c).get('_internal_state_attrs', ()) for c in type(self).__mro__))
+        if isinstance(state, tuple):
+            dict_state, slot_state = state
+        else:
+            dict_state, slot_state = state, None
+        if dict_state is not None:
+            dict_state = {k: v for (k, v) in dict_state.items() if k not in internal}
+        if slot_state is not None:
+            slot_state = {k: v for (k, v) in slot_state.items() if k not in internal}
+        if getattr(type(self), '__setstate__', None) is not None:
+            # Keep the shape __getstate__() gave the state, so __setstate__() sees what it expects,
+            # even when filtering the internal attributes out left it empty.
+            return (dict_state, slot_state) if isinstance(state, tuple) else dict_state
+        if dict_state and slot_state:
+            return dict_state, slot_state
+        if slot_state:
+            return None, slot_state
+        return dict_state or MISSING
+
     def __copy__(self) -> t.Self:
         """Used for the copy protocol. See the :mod:`copy` module."""
-        return self.copy()
+        copied = self.copy()
+        state = self._extra_state()
+        if state is MISSING:
+            return copied
+        # Apply the state as the copy module would have, had it gone through __reduce__().
+        setstate = getattr(copied, '__setstate__', None)
+        if setstate is not None:
+            setstate(state)
+        elif isinstance(state, tuple) and len(state) == 2:
+            dict_state, slot_state = state
+            if dict_state:
+                copied.__dict__.update(dict_state)
+            if slot_state:
+                for name, value in slot_state.items():
+                    setattr(copied, name, value)
+        else:
+            copied.__dict__.update(state)
+        return copied
 
     def copy(self) -> t.Self:
         """Make a (shallow) copy of this bidict."""
@@ -765,7 +824,13 @@ class BidictBase(BidirectionalMapping[KT, VT]):
     @override
     def __reduce__(self) -> tuple[t.Any, ...]:
         """Return state information for pickling."""
-        return self.__class__._from_other, (dict(self),)
+        # The items alone rebuild the bidict itself, but a subclass may carry state
+        # beyond them, which pickling (and deepcopy, which goes through here) must
+        # preserve as it would for any other object. See _extra_state().
+        state = self._extra_state()
+        if state is MISSING:
+            return self.__class__._from_other, (dict(self),)
+        return self.__class__._from_other, (dict(self),), state
 
 
 # See BidictBase._set_reversed() above.
